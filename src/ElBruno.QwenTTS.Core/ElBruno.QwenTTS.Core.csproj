@@ -28,7 +28,11 @@
     <PackageReference Include="ElBruno.HuggingFace.Downloader" Version="0.5.0" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.7.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.6" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.2" />
+    <!-- Pinned to 1.23.0 (not the upstream 1.24.2): the AgentBridge host (Graphene-Lab) ships
+         the GPU ONNX Runtime 1.23.0 and the plugin binds the host's managed+native pair at
+         runtime — compiling against the same version guarantees the API surface used here
+         exists in the host build. Local fork-only change (not part of the upstream PR). -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
