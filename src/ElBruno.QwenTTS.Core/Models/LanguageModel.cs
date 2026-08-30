@@ -87,10 +87,11 @@ internal sealed class LanguageModel : IDisposable
                              int maxNewTokens = 2048, float temperature = 0.9f,
                              int topK = 50, float topP = 1.0f,
                              float repetitionPenalty = 1.05f,
+                             int? seed = null,
                              CancellationToken cancellationToken = default)
     {
         var speakerId = _embeddings.GetSpeakerId(speaker.ToLowerInvariant());
-        return GenerateWithSpeakerId(tokenIds, speakerId, language, maxNewTokens, temperature, topK, topP, repetitionPenalty, cancellationToken);
+        return GenerateWithSpeakerId(tokenIds, speakerId, language, maxNewTokens, temperature, topK, topP, repetitionPenalty, seed, cancellationToken);
     }
 
     /// <summary>
@@ -101,10 +102,12 @@ internal sealed class LanguageModel : IDisposable
                              int maxNewTokens = 2048, float temperature = 0.9f,
                              int topK = 50, float topP = 1.0f,
                              float repetitionPenalty = 1.05f,
+                             int? seed = null,
                              CancellationToken cancellationToken = default)
     {
         return GenerateInternal(tokenIds, speakerId, language, speakerEmbedding: null,
             maxNewTokens, temperature, topK, topP, repetitionPenalty,
+            seed: seed,
             cancellationToken: cancellationToken);
     }
 
@@ -117,10 +120,12 @@ internal sealed class LanguageModel : IDisposable
                              int maxNewTokens = 2048, float temperature = 0.9f,
                              int topK = 50, float topP = 1.0f,
                              float repetitionPenalty = 1.05f,
+                             int? seed = null,
                              CancellationToken cancellationToken = default)
     {
         return GenerateInternal(tokenIds, speakerId: -1, language, speakerEmbedding,
             maxNewTokens, temperature, topK, topP, repetitionPenalty,
+            seed: seed,
             cancellationToken: cancellationToken);
     }
 
@@ -140,6 +145,7 @@ internal sealed class LanguageModel : IDisposable
     /// <param name="topK">Top-k sampling parameter.</param>
     /// <param name="topP">Top-p (nucleus) sampling parameter.</param>
     /// <param name="repetitionPenalty">Repetition penalty factor.</param>
+    /// <param name="seed">Optional sampling seed — makes the prosody deterministic.</param>
     /// <param name="cancellationToken">Cancellation token checked at safe inference loop boundaries.</param>
     public long[,,] GenerateWithSpeakerEmbeddingAndRefText(
         int[] tokenIds, float[] speakerEmbedding, string language,
@@ -147,11 +153,12 @@ internal sealed class LanguageModel : IDisposable
         int maxNewTokens = 2048, float temperature = 0.9f,
         int topK = 50, float topP = 1.0f,
         float repetitionPenalty = 1.05f,
+        int? seed = null,
         CancellationToken cancellationToken = default)
     {
         return GenerateInternal(tokenIds, speakerId: -1, language, speakerEmbedding,
             maxNewTokens, temperature, topK, topP, repetitionPenalty,
-            refTokenIds, refAudioCodes, cancellationToken);
+            refTokenIds, refAudioCodes, seed, cancellationToken);
     }
 
     private long[,,] GenerateInternal(int[] tokenIds, int speakerId, string language,
@@ -161,10 +168,12 @@ internal sealed class LanguageModel : IDisposable
                              float repetitionPenalty,
                              int[]? refTokenIds = null,
                              long[,,]? refAudioCodes = null,
+                             int? seed = null,
                              CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var cfg = _embeddings.Config;
+        var rng = seed.HasValue ? new Random(seed.Value) : Random.Shared;
         
         // Build prefill embedding
         var (inputsEmbeds, trailingTextHidden) = BuildPrefillEmbedding(
@@ -258,7 +267,7 @@ internal sealed class LanguageModel : IDisposable
                 }
 
                 // Sample group 0
-                var group0Token = SampleToken(logits, temperature, topK, topP, repetitionPenalty, generatedTokens, cfg);
+                var group0Token = SampleToken(logits, temperature, topK, topP, repetitionPenalty, generatedTokens, cfg, rng);
                 if (group0Token == cfg.talker.codec_eos_token_id)
                     break;
 
@@ -318,7 +327,7 @@ internal sealed class LanguageModel : IDisposable
                         cancellationToken.ThrowIfCancellationRequested();
                         using var cpOutputs = GetCpSession().Run(cpInputsList);
                         var cpLogits = cpOutputs.First(x => x.Name == "logits").AsEnumerable<float>().ToArray();
-                        var cpToken = SampleTokenSimple(cpLogits, temperature);
+                        var cpToken = SampleTokenSimple(cpLogits, temperature, rng);
                         codes[groupIdx] = cpToken;
 
                         // Update CP KV
@@ -699,7 +708,7 @@ internal sealed class LanguageModel : IDisposable
     }
 
     private int SampleToken(float[] logits, float temperature, int topK, float topP, float repPenalty,
-                            List<int> previousTokens, ModelConfig cfg)
+                            List<int> previousTokens, ModelConfig cfg, Random rng)
     {
         // Logits are (1, 1, 3072), flatten to (3072,)
         var vocabSize = cfg.talker.vocab_size;
@@ -757,7 +766,7 @@ internal sealed class LanguageModel : IDisposable
                 probs[i] /= sumExp;
 
             // Multinomial sample
-            float rand = Random.Shared.NextSingle();
+            float rand = rng.NextSingle();
             float cumSum = 0;
             for (int i = 0; i < vocabSize; i++)
             {
@@ -774,7 +783,7 @@ internal sealed class LanguageModel : IDisposable
         }
     }
 
-    private int SampleTokenSimple(float[] logits, float temperature, int topK = 50)
+    private int SampleTokenSimple(float[] logits, float temperature, Random rng, int topK = 50)
     {
         var vocabSize = _embeddings.Config.code_predictor.vocab_size;
         var probs = ArrayPool<float>.Shared.Rent(vocabSize);
@@ -826,7 +835,7 @@ internal sealed class LanguageModel : IDisposable
                 probs[i] /= sumExp;
 
             // Sample
-            float rand = Random.Shared.NextSingle();
+            float rand = rng.NextSingle();
             float cumSum = 0;
             for (int i = 0; i < vocabSize; i++)
             {

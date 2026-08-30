@@ -50,6 +50,10 @@ public sealed class TtsPipeline : ITtsPipeline
     /// <summary>Maximum concurrent synthesis requests allowed for this pipeline instance.</summary>
     public int MaxConcurrency => _concurrencyGate.MaxConcurrency;
 
+    /// <summary>Optional sampling overrides (temperature, seed, ...). When null (default),
+    /// the model defaults are used (temperature 0.9, stochastic prosody).</summary>
+    public QwenSamplingOptions? SamplingOptions { get; set; }
+
     /// <summary>
     /// Synthesizes speech and returns normalized float PCM samples in memory.
     /// </summary>
@@ -253,8 +257,18 @@ public sealed class TtsPipeline : ITtsPipeline
 
         // Generate audio codes via LM
         progress?.Report("Running language model inference...");
-        var codes = _languageModel.Generate(tokenIds, speaker, language, cancellationToken: cancellationToken);
-        
+        var sampling = SamplingOptions;
+        var codes = sampling == null
+            ? _languageModel.Generate(tokenIds, speaker, language, cancellationToken: cancellationToken)
+            : _languageModel.Generate(tokenIds, speaker, language,
+                maxNewTokens: 2048,
+                temperature: sampling.Temperature,
+                topK: sampling.TopK,
+                topP: sampling.TopP,
+                repetitionPenalty: sampling.RepetitionPenalty,
+                seed: sampling.Seed.HasValue ? sampling.Seed.Value ^ StableHash(text) : null,
+                cancellationToken: cancellationToken);
+
         int timesteps = codes.GetLength(2);
         progress?.Report($"Generated {timesteps} audio frames");
         Console.WriteLine($"Generated {timesteps} audio frames");
@@ -289,6 +303,19 @@ public sealed class TtsPipeline : ITtsPipeline
             throw new ArgumentException("Text cannot be empty.", nameof(text));
         if (text.Length > 10000)
             throw new ArgumentException("Text exceeds maximum length of 10,000 characters.", nameof(text));
+    }
+
+    /// <summary>Process-stable text hash (String.GetHashCode is randomized per process) —
+    /// used to derive a per-synthesis seed so each sentence gets a distinct but
+    /// reproducible random stream.</summary>
+    private static int StableHash(string text)
+    {
+        unchecked
+        {
+            int hash = 17;
+            foreach (var c in text) hash = hash * 31 + c;
+            return hash;
+        }
     }
 
     /// <summary>
